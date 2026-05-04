@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -e
+
+datasets=('mnist' 'fmnist' 'reuters' 'cifar10' 'stl10' 'imagenet10' 'rcv1' 'cifar100')
+
+# ------------------------------
+# (1) Single-expert training
+# ------------------------------
+expert_levels=('0.001' '0.01' '0.1')
+
+for dataset in "${datasets[@]}"
+do
+    for expert_lv in "${expert_levels[@]}"
+    do
+        echo "=========================================="
+        echo "[Single] dataset: $dataset | expert_lv: $expert_lv"
+        echo "=========================================="
+
+        python tool_train_expert.py \
+            --dataset "$dataset" \
+            --mode "single" \
+            --expert_lv "$expert_lv"
+
+        echo "[Single] completed: dataset=$dataset, expert_lv=$expert_lv"
+        echo ""
+    done
+done
+
+
+
+
+# ------------------------------
+# (2) Multi-expert training 0.1-0.0001
+# ------------------------------
+multi_n_experts='2'
+multi_high_expert_lv='0.1'
+multi_low_expert_lv='0.0001'
+
+for dataset in "${datasets[@]}"
+do
+    echo "=========================================="
+    echo "[Multi] dataset: $dataset | n_experts: $multi_n_experts | high: $multi_high_expert_lv | low: $multi_low_expert_lv"
+    echo "=========================================="
+
+    python tool_train_expert.py \
+        --dataset "$dataset" \
+        --mode "multi" \
+        --n_experts "$multi_n_experts" \
+        --high_expert_lv "$multi_high_expert_lv" \
+        --low_expert_lv "$multi_low_expert_lv"
+
+    echo "[Multi] completed: dataset=$dataset"
+    echo ""
+done
+
+
+multi_n_experts='3'
+multi_high_expert_lv='0.1'
+multi_low_expert_lv='0.0001'
+
+for dataset in "${datasets[@]}"
+do
+    echo "=========================================="
+    echo "[Multi] dataset: $dataset | n_experts: $multi_n_experts | high: $multi_high_expert_lv | low: $multi_low_expert_lv"
+    echo "=========================================="
+
+    python tool_train_expert.py \
+        --dataset "$dataset" \
+        --mode "multi" \
+        --n_experts "$multi_n_experts" \
+        --high_expert_lv "$multi_high_expert_lv" \
+        --low_expert_lv "$multi_low_expert_lv"
+
+    echo "[Multi] completed: dataset=$dataset"
+    echo ""
+done
+
+
+multi_n_experts='10'
+multi_high_expert_lv='0.1'
+multi_low_expert_lv='0.0001'
+
+for dataset in "${datasets[@]}"
+do
+    echo "=========================================="
+    echo "[Multi] dataset: $dataset | n_experts: $multi_n_experts | high: $multi_high_expert_lv | low: $multi_low_expert_lv"
+    echo "=========================================="
+
+    python tool_train_expert.py \
+        --dataset "$dataset" \
+        --mode "multi" \
+        --n_experts "$multi_n_experts" \
+        --high_expert_lv "$multi_high_expert_lv" \
+        --low_expert_lv "$multi_low_expert_lv"
+
+    echo "[Multi] completed: dataset=$dataset"
+    echo ""
+done

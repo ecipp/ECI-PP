@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -e
+
+get_dim() {
+    local dataset="$1"
+    if [ "$dataset" = "cifar100" ]; then
+        echo "20"
+    else
+        echo "10"
+    fi
+}
+
+datasets=('mnist' 'fmnist' 'reuters' 'cifar10' 'cifar100' 'stl10' 'imagenet10' 'rcv1')
+
+echo "==================== Stage 1: Pretrain SDAE (normal) ===================="
+for dataset in "${datasets[@]}"
+do
+    dim=$(get_dim "$dataset")
+    echo "[SDAE][normal] dataset=$dataset dim=$dim"
+    python tool_pretrain_sdae.py --dataset "$dataset" --dim "$dim"
+done
+
+echo "==================== Stage 2: Pretrain SDAE (finetune=True) ===================="
+for dataset in "${datasets[@]}"
+do
+    dim=$(get_dim "$dataset")
+    echo "[SDAE][finetune] dataset=$dataset dim=$dim"
+    python tool_pretrain_sdae.py --dataset "$dataset" --dim "$dim" --finetune "True"
+done
+
+
+
+
+datasets=('mnist' 'fmnist' 'reuters' 'cifar10' 'cifar100' 'stl10' 'imagenet10' 'rcv1')
+
+echo "==================== Stage 3: Pretrain Sphere (normal) ===================="
+for dataset in "${datasets[@]}"
+do
+    dim=$(get_dim "$dataset")
+    echo "[Sphere][normal] dataset=$dataset dim=$dim"
+    python tool_pretrain_sphere.py --dataset "$dataset" --dim "$dim"
+done
+
+echo "==================== Stage 4: Pretrain Sphere (finetune=True) ===================="
+for dataset in "${datasets[@]}"
+do
+    dim=$(get_dim "$dataset")
+    echo "[Sphere][finetune] dataset=$dataset dim=$dim"
+    python tool_pretrain_sphere.py --dataset "$dataset" --dim "$dim" --finetune "True"
+done

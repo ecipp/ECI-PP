@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Compact single-expert demo for ECI-PP and selected baselines.
+# Run this script from the experiment/ directory:
+#   bash demo_single_expert
+
+# -----------------------------
+# User-editable settings
+# -----------------------------
+DATASET=${DATASET:-reuters}
+EXP_NAME=${EXP_NAME:-demo-single}
+EXPERT_LV=${EXPERT_LV:-0.01}
+CORRUPTION_PROB=${CORRUPTION_PROB:-0.3}
+DIM=${DIM:-10}
+CONS_INDEX=${CONS_INDEX:-9}      # 9 corresponds to 9k constraints when ORIG=1000, EXTRA=9000, J=10
+ORIG_NUM=${ORIG_NUM:-1000}
+EXTRA_NUM=${EXTRA_NUM:-9000}
+TEST_ORIG_NUM=${TEST_ORIG_NUM:-100}
+J=${J:-10}
+DEMO_EPOCHS=${DEMO_EPOCHS:-500}
+DEMO_SOFT_EPOCHS=${DEMO_SOFT_EPOCHS:-500}
+
+# Set these flags to 1 to run additional methods.
+RUN_ECI=${RUN_ECI:-1}
+RUN_PP=${RUN_PP:-0}
+RUN_WPP=${RUN_WPP:-0}
+RUN_SPHERE=${RUN_SPHERE:-0}
+RUN_CIDEC=${RUN_CIDEC:-0}
+RUN_VANILLA=${RUN_VANILLA:-0}
+RUN_VOLMAX=${RUN_VOLMAX:-0}      # requires VolMax tuning records from Adv_finetunes
+USE_PRETRAIN=${USE_PRETRAIN:-True}
+
+# cifar100 uses D=20 in the paper-style setup.
+if [[ "$DATASET" == "cifar100" && "${DIM}" == "10" ]]; then
+  DIM=20
+fi
+
+# -----------------------------
+# Helpers
+# -----------------------------
+need_file() {
+  local path="$1"
+  [[ -f "$path" ]]
+}
+
+train_single_expert_if_needed() {
+  local expert_suffix="lv${EXPERT_LV}"
+  local model_path="expert_models/expert_${DATASET}_${expert_suffix}.pt"
+  if need_file "$model_path"; then
+    echo "[SKIP] Expert model exists: $model_path"
+  else
+    echo "[RUN ] Training single expert: dataset=$DATASET expert_lv=$EXPERT_LV"
+    python tool_train_expert.py \
+      --dataset "$DATASET" \
+      --mode single \
+      --expert_lv "$EXPERT_LV"
+  fi
+}
+
+pretrain_if_needed() {
+  if [[ "$USE_PRETRAIN" != "True" ]]; then
+    return
+  fi
+
+  local sphere_path="pretrained_sphere_models/D${DIM}/${DATASET}_aeweights.pt"
+  if need_file "$sphere_path"; then
+    echo "[SKIP] Sphere pretrain exists: $sphere_path"
+  else
+    echo "[RUN ] Pretraining sphere autoencoder: dataset=$DATASET dim=$DIM"
+    python tool_pretrain_sphere.py --dataset "$DATASET" --dim "$DIM"
+  fi
+
+  if [[ "$RUN_CIDEC" == "1" ]]; then
+    local sdae_path="pretrained_sdae_models/D${DIM}/${DATASET}_aeweights.pt"
+    if need_file "$sdae_path"; then
+      echo "[SKIP] SDAE pretrain exists: $sdae_path"
+    else
+      echo "[RUN ] Pretraining SDAE autoencoder for CIDEC: dataset=$DATASET dim=$DIM"
+      python tool_pretrain_sdae.py --dataset "$DATASET" --dim "$DIM"
+    fi
+  fi
+}
+
+model_version_for() {
+  local model="$1"
+  local use_pretrain="$2"
+  case "$model" in
+    ECI)
+      [[ "$use_pretrain" == "True" ]] && echo "ECI_BCProb_Kmeans_Pretrain" || echo "ECI_BCProb_Kmeans_noPretrain"
+      ;;
+    PP)
+      [[ "$use_pretrain" == "True" ]] && echo "Prob_Kmeans_Pretrain" || echo "Prob_Kmeans_noPretrain"
+      ;;
+    WPP)
+      [[ "$use_pretrain" == "True" ]] && echo "Weighted_Prob_Kmeans_Pretrain" || echo "Weighted_Prob_Kmeans_noPretrain"
+      ;;
+    Sphere)
+      [[ "$use_pretrain" == "True" ]] && echo "Sphere_Kmeans_Pretrain" || echo "Sphere_Kmeans_noPretrain"
+      ;;
+    CIDEC)
+      [[ "$use_pretrain" == "True" ]] && echo "CIDEC_Pretrain" || echo "CIDEC_noPretrain"
+      ;;
+    VanillaDCC)
+      echo "VanillaDCC"
+      ;;
+    VolMaxDCC)
+      echo "VolMaxDCC"
+      ;;
+    *)
+      echo "Unknown model: $model" >&2
+      exit 1
+      ;;
+  esac
+}
+
+generate_single_constraints() {
+  local model_version="$1"
+  echo "[RUN ] Generating train/test soft constraints for modelVersion=$model_version"
+  python tool_createCons.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --set train \
+    --orig_num "$ORIG_NUM" \
+    --extra_num "$EXTRA_NUM" \
+    --J "$J" \
+    --modelVersion "$model_version" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --corruption_prob "$CORRUPTION_PROB"
+
+  python tool_createCons.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --set test \
+    --orig_num "$TEST_ORIG_NUM" \
+    --extra_num 0 \
+    --J "$J" \
+    --modelVersion "$model_version" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --corruption_prob "$CORRUPTION_PROB"
+}
+
+# -----------------------------
+# Main workflow
+# -----------------------------
+echo "============================================================"
+echo "Single-expert demo"
+echo "dataset=$DATASET expert_lv=$EXPERT_LV corruption=$CORRUPTION_PROB dim=$DIM consIndex=$CONS_INDEX"
+echo "expName=$EXP_NAME use_pretrain=$USE_PRETRAIN epochs=$DEMO_EPOCHS"
+echo "============================================================"
+
+train_single_expert_if_needed
+pretrain_if_needed
+
+if [[ "$RUN_ECI" == "1" ]]; then
+  mvn=$(model_version_for ECI "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_ECI_BCProb_Kmeans.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --soft_epochs "$DEMO_SOFT_EPOCHS" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --use_pretrain "$USE_PRETRAIN" \
+    --dim "$DIM"
+fi
+
+if [[ "$RUN_PP" == "1" ]]; then
+  mvn=$(model_version_for PP "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_Prob_Kmeans.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --soft_epochs "$DEMO_SOFT_EPOCHS" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --use_pretrain "$USE_PRETRAIN" \
+    --dim "$DIM" \
+    --weighted 0
+fi
+
+if [[ "$RUN_WPP" == "1" ]]; then
+  mvn=$(model_version_for WPP "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_Prob_Kmeans.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --soft_epochs "$DEMO_SOFT_EPOCHS" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --use_pretrain "$USE_PRETRAIN" \
+    --dim "$DIM" \
+    --weighted 1
+fi
+
+if [[ "$RUN_SPHERE" == "1" ]]; then
+  mvn=$(model_version_for Sphere "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_Sphere_Kmeans.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --soft_epochs "$DEMO_SOFT_EPOCHS" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --use_pretrain "$USE_PRETRAIN" \
+    --dim "$DIM"
+fi
+
+if [[ "$RUN_CIDEC" == "1" ]]; then
+  mvn=$(model_version_for CIDEC "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_CIDEC.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV" \
+    --use_pretrain "$USE_PRETRAIN" \
+    --dim "$DIM"
+fi
+
+if [[ "$RUN_VANILLA" == "1" ]]; then
+  mvn=$(model_version_for VanillaDCC "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_VanillaDCC.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV"
+fi
+
+if [[ "$RUN_VOLMAX" == "1" ]]; then
+  mvn=$(model_version_for VolMaxDCC "$USE_PRETRAIN")
+  generate_single_constraints "$mvn"
+  python run_model_VolMaxDCC.py \
+    --dataset "$DATASET" \
+    --consRule soft \
+    --consIndex "$CONS_INDEX" \
+    --epochs "$DEMO_EPOCHS" \
+    --expName "$EXP_NAME" \
+    --expert_lv "$EXPERT_LV"
+fi
+
+echo "[DONE] Demo completed. Outputs are under: exp_${EXP_NAME}/"

@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -e
+
+# ============================================================
+# Simple resumable execution helpers (shared across all parts)
+# ============================================================
+DONE_FILE="finetune_done.tsv"
+touch "$DONE_FILE"
+
+is_done() {
+  local key="$1"
+  grep -Fqx "$key" "$DONE_FILE"
+}
+
+mark_done() {
+  local key="$1"
+  (
+    flock -x 200
+    grep -Fqx "$key" "$DONE_FILE" || echo "$key" >> "$DONE_FILE"
+  ) 200>>"$DONE_FILE"
+}
+
+run_if_needed() {
+  local key="$1"
+  shift
+  if is_done "$key"; then
+    echo "[SKIP] $key"
+  else
+    echo "[RUN ] $key"
+    "$@"
+    mark_done "$key"
+    echo "[DONE] $key"
+  fi
+}
+
+# ============================================================
+# Global settings
+# ============================================================
+DATASETS=('mnist' 'fmnist' 'reuters' 'cifar10' 'cifar100' 'stl10' 'imagenet10' 'rcv1')
+SINGLE_EXPERT_LVS=('0.001' '0.01' '0.1')
+MULTI_EXPERT_SPECS=('(3,0.1,0.0001)')
+ALPHAS=(0 0.01 0.05 0.1 0.5 1.0)
+LAMBDAS=(0 0.00001 0.0001 0.001 0.01 0.1)
+
+SINGLE_LAMBDA_FINETUNE_REPEATS=2
+MULTI_ALPHA_FINETUNE_REPEATS=2
+MULTI_LAMBDA_FINETUNE_REPEATS=2
+
+SINGLE_FINETUNE_ORIG_NUM='1000'
+SINGLE_FINETUNE_EXTRA_NUM='9000'
+MULTI_FINETUNE_ORIG_NUM='100'
+MULTI_FINETUNE_EXTRA_NUM='900'
+TUNE_CONS_INDEX='10'
+J='10'
+CORRUPTION_PROB='0.1'
+EXP_NAME='All-Baselines-Finetune-Prep'
+SCRIPT_TAG='Adv_finetunes'
+
+get_dim() {
+  local dataset="$1"
+  if [[ "$dataset" == "cifar100" ]]; then
+    echo '20'
+  else
+    echo '10'
+  fi
+}
+
+gen_single_finetune_constraints() {
+  local dataset="$1"
+  local expert_lv="$2"
+  local model_version="$3"
+
+  python tool_createCons.py --dataset "$dataset" --consRule 'soft' --set 'train' --orig_num "$SINGLE_FINETUNE_ORIG_NUM" --extra_num "$SINGLE_FINETUNE_EXTRA_NUM" --J "$J" --modelVersion "$model_version" --expName "$EXP_NAME" --finetune 'True' --expert_lv "$expert_lv" --corruption_prob "$CORRUPTION_PROB"
+  python tool_createCons.py --dataset "$dataset" --consRule 'soft' --set 'test' --orig_num '100' --extra_num '0' --J "$J" --modelVersion "$model_version" --expName "$EXP_NAME" --finetune 'True' --expert_lv "$expert_lv" --corruption_prob "$CORRUPTION_PROB"
+}
+
+gen_multi_finetune_constraints() {
+  local dataset="$1"
+  local multi_spec="$2"
+  local model_version="$3"
+
+  python tool_createCons.py --dataset "$dataset" --consRule 'soft' --set 'train' --orig_num "$MULTI_FINETUNE_ORIG_NUM" --extra_num "$MULTI_FINETUNE_EXTRA_NUM" --J "$J" --modelVersion "$model_version" --expName "$EXP_NAME" --finetune 'True' --multi_expert_spec "$multi_spec" --save_expert_id 'True' --corruption_prob "$CORRUPTION_PROB"
+  python tool_createCons.py --dataset "$dataset" --consRule 'soft' --set 'test' --orig_num '100' --extra_num '0' --J "$J" --modelVersion "$model_version" --expName "$EXP_NAME" --finetune 'True' --multi_expert_spec "$multi_spec" --save_expert_id 'True' --corruption_prob "$CORRUPTION_PROB"
+}
+
+run_sp_alpha_finetune() {
+  local dataset="$1"
+  local multi_spec="$2"
+  local use_pretrain="$3"
+  local dim="$4"
+  local model_version='Sphere_Kmeans_noPretrain'
+  if [[ "$use_pretrain" == 'True' ]]; then
+    model_version='Sphere_Kmeans_Pretrain'
+  fi
+
+  for rep in $(seq 1 $MULTI_ALPHA_FINETUNE_REPEATS); do
+    gen_multi_finetune_constraints "$dataset" "$multi_spec" "$model_version"
+    for alpha in "${ALPHAS[@]}"; do
+      local key="${SCRIPT_TAG}|dataset=${dataset}|model=SpherePair|multi_spec=${multi_spec}|use_pretrain=${use_pretrain}|rep=${rep}|alpha=${alpha}"
+      run_if_needed "$key" python run_model_Sphere_Kmeans.py --dataset "$dataset" --consRule 'soft' --consIndex "$TUNE_CONS_INDEX" --soft_epochs '300' --epochs '300' --expName "$EXP_NAME" --multi_expert_spec "$multi_spec" --use_pretrain "$use_pretrain" --dim "$dim" --finetune_alpha "$alpha"
+    done
+  done
+}
+
+run_pp_alpha_finetune() {
+  local dataset="$1"
+  local multi_spec="$2"
+  local use_pretrain="$3"
+  local dim="$4"
+  local weighted="$5"
+  local model_version='Prob_Kmeans_noPretrain'
+  if [[ "$weighted" == '1' ]]; then
+    model_version='Weighted_Prob_Kmeans_noPretrain'
+  fi
+  if [[ "$use_pretrain" == 'True' ]]; then
+    if [[ "$weighted" == '1' ]]; then
+      model_version='Weighted_Prob_Kmeans_Pretrain'
+    else
+      model_version='Prob_Kmeans_Pretrain'
+    fi
+  fi
+
+  for rep in $(seq 1 $MULTI_ALPHA_FINETUNE_REPEATS); do
+    gen_multi_finetune_constraints "$dataset" "$multi_spec" "$model_version"
+    for alpha in "${ALPHAS[@]}"; do
+      local key="${SCRIPT_TAG}|dataset=${dataset}|model=Prob_Kmeans|multi_spec=${multi_spec}|use_pretrain=${use_pretrain}|weighted=${weighted}|rep=${rep}|alpha=${alpha}"
+      run_if_needed "$key" python run_model_Prob_Kmeans.py --dataset "$dataset" --consRule 'soft' --consIndex "$TUNE_CONS_INDEX" --soft_epochs '300' --epochs '300' --expName "$EXP_NAME" --multi_expert_spec "$multi_spec" --use_pretrain "$use_pretrain" --dim "$dim" --finetune_alpha "$alpha" --weighted "$weighted"
+    done
+  done
+}
+
+run_volmax_single_lambda_finetune() {
+  local dataset="$1"
+  local expert_lv="$2"
+  local model_version='VolMaxDCC'
+
+  for rep in $(seq 1 $SINGLE_LAMBDA_FINETUNE_REPEATS); do
+    gen_single_finetune_constraints "$dataset" "$expert_lv" "$model_version"
+    for lam in "${LAMBDAS[@]}"; do
+      local key="${SCRIPT_TAG}|dataset=${dataset}|model=VolMaxDCC_single_lambda|expert_lv=${expert_lv}|rep=${rep}|lambda=${lam}"
+      run_if_needed "$key" python run_model_VolMaxDCC.py --dataset "$dataset" --consRule 'soft' --consIndex "$TUNE_CONS_INDEX" --epochs '300' --expName "$EXP_NAME" --expert_lv "$expert_lv" --finetune_lambda "$lam"
+    done
+  done
+}
+
+run_volmax_multi_lambda_finetune() {
+  local dataset="$1"
+  local multi_spec="$2"
+  local model_version='VolMaxDCC'
+
+  for rep in $(seq 1 $MULTI_LAMBDA_FINETUNE_REPEATS); do
+    gen_multi_finetune_constraints "$dataset" "$multi_spec" "$model_version"
+    for lam in "${LAMBDAS[@]}"; do
+      local key="${SCRIPT_TAG}|dataset=${dataset}|model=VolMaxDCC_multi_lambda|multi_spec=${multi_spec}|rep=${rep}|lambda=${lam}"
+      run_if_needed "$key" python run_model_VolMaxDCC.py --dataset "$dataset" --consRule 'soft' --consIndex "$TUNE_CONS_INDEX" --epochs '300' --expName "$EXP_NAME" --multi_expert_spec "$multi_spec" --mexp_alpha '1.0' --finetune_lambda "$lam"
+    done
+  done
+}
+
+
+# ============================================================
+# 1) Single-expert finetune preparation: VolMax lambda only
+# ============================================================
+echo '============================================================'
+echo 'Single-expert finetune preparation: VolMax lambda only'
+echo '============================================================'
+for dataset in "${DATASETS[@]}"; do
+  for expert_lv in "${SINGLE_EXPERT_LVS[@]}"; do
+    echo "[Single-VolMax-Lambda] dataset=$dataset expert_lv=$expert_lv"
+    run_volmax_single_lambda_finetune "$dataset" "$expert_lv"
+  done
+done
+
+# ============================================================
+# 2) Multi-expert finetune preparation
+# ============================================================
+echo '============================================================'
+echo 'Multi-expert finetune preparation'
+echo '============================================================'
+for dataset in "${DATASETS[@]}"; do
+  dim=$(get_dim "$dataset")
+  for multi_spec in "${MULTI_EXPERT_SPECS[@]}"; do
+    echo "[Multi-VolMax-lambda] dataset=$dataset spec=$multi_spec"
+    run_volmax_multi_lambda_finetune "$dataset" "$multi_spec"
+
+    echo "[Multi-SP-alpha-Pretrain] dataset=$dataset dim=$dim spec=$multi_spec"
+    run_sp_alpha_finetune "$dataset" "$multi_spec" 'True' "$dim"
+
+    echo "[Multi-WPP-alpha-Pretrain] dataset=$dataset dim=$dim spec=$multi_spec"
+    run_pp_alpha_finetune "$dataset" "$multi_spec" 'True' "$dim" '1'
+  done
+done
